@@ -51,11 +51,20 @@ function syncExcludedTagStyles(win) {
   for (const el of items) {
     const labelEl = el.querySelector("span");
     const name = labelEl ? labelEl.textContent : el.textContent;
-    if (excluded.has(name)) {
+    const shouldExclude = excluded.has(name);
+    const hasClass = el.classList.contains(EXCLUDED_CLASS);
+    if (shouldExclude && !hasClass) {
       el.classList.add(EXCLUDED_CLASS);
-    } else {
+    } else if (!shouldExclude && hasClass) {
       el.classList.remove(EXCLUDED_CLASS);
     }
+  }
+}
+
+function scheduleSyncExcludedTagStyles(win) {
+  syncExcludedTagStyles(win);
+  if (typeof win?.requestAnimationFrame === "function") {
+    win.requestAnimationFrame(() => syncExcludedTagStyles(win));
   }
 }
 
@@ -65,7 +74,10 @@ async function applyTagSelectionChange(win, tagSelector) {
   } else if (win?.ZoteroPane?.updateTagFilter) {
     await win.ZoteroPane.updateTagFilter();
   }
-  syncExcludedTagStyles(win);
+  if (typeof tagSelector?.forceUpdate === "function") {
+    tagSelector.forceUpdate();
+  }
+  scheduleSyncExcludedTagStyles(win);
 }
 
 function attachTagSelectorInstance(tagSelector, win) {
@@ -100,6 +112,10 @@ function attachTagSelectorInstance(tagSelector, win) {
       this.contextTag = tag;
       return origHandleTagContext.call(this, tag, ev);
     };
+  }
+
+  if (typeof tagSelector.forceUpdate === "function") {
+    tagSelector.forceUpdate();
   }
 }
 
@@ -259,7 +275,7 @@ function patchTagSelectorClass() {
     const win = findWindowForTagSelector(this);
     if (win) {
       attachTagSelectorInstance(this, win);
-      syncExcludedTagStyles(win);
+      scheduleSyncExcludedTagStyles(win);
     }
   };
 }
@@ -363,6 +379,8 @@ function patchWindow(win) {
       childList: true,
       subtree: true,
       characterData: true,
+      attributes: true,
+      attributeFilter: ["class"],
     });
   }
 
