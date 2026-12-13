@@ -1,13 +1,13 @@
 {
   "manifest_version": 2,
   "name": "Quick Search Tag Boolean",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Soporte para búsqueda booleana de etiquetas (#tag, -#tag y #\"tag con espacios\") en la barra de búsqueda rápida de Zotero 10.",
-  "author": "blkdark",
   "applications": {
     "zotero": {
       "id": "zotero-tag-boolean-search@blkdark.github.io",
-      "strict_min_version": "10.0",
+      "update_url": "https://github.com/blkdark/zotero-tag-boolean-search",
+      "strict_min_version": "9.0",
       "strict_max_version": "10.*"
     }
   }
