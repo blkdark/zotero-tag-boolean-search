@@ -12,6 +12,7 @@ const patchedTagSelectors = new WeakMap();
 
 let origCollectionRowSetTags = null;
 let origCollectionRowGetSearchObject = null;
+let origCollectionRowIsSearchMode = null;
 let origTagSelectorInit = null;
 let origTagSelectorGetTagsAndScope = null;
 let origTagSelectorGetTagSelection = null;
@@ -148,6 +149,16 @@ function patchCollectionTreeRow() {
 
   origCollectionRowSetTags = proto.setTags;
   origCollectionRowGetSearchObject = proto.getSearchObject;
+  origCollectionRowIsSearchMode = proto.isSearchMode;
+
+  if (typeof origCollectionRowIsSearchMode === "function") {
+    proto.isSearchMode = function () {
+      if (this._excludedTags?.size) {
+        return true;
+      }
+      return origCollectionRowIsSearchMode.call(this);
+    };
+  }
 
   proto.setTags = function (tags) {
     const baseChanged = origCollectionRowSetTags.call(this, tags);
@@ -175,6 +186,11 @@ function patchCollectionTreeRow() {
       return baseSearch;
     }
 
+    const excludedTags = new Set(this._excludedTags);
+    const hasOtherFilters = Boolean(
+      this.searchText || this.advancedSearch || this.tags?.size
+    );
+
     const wrapper = new Zotero.Search();
     if (this.isFeeds?.()) {
       wrapper.addCondition("feed", true);
@@ -187,11 +203,57 @@ function patchCollectionTreeRow() {
       wrapper.addCondition("includeDeleted", "true");
     }
 
-    for (const tag of this._excludedTags) {
+    // Without other search filters, baseSearch scopes to top-level items AND
+    // all their children; restrict wrapper to top-level items so child
+    // attachments/notes don't pull excluded parents back into the tree.
+    if (!hasOtherFilters) {
+      wrapper.addCondition("noChildren", "true");
+    }
+
+    for (const tag of excludedTags) {
       wrapper.addCondition("tag", "isNot", tag);
     }
 
     wrapper.setScope(baseSearch, false);
+
+    if (hasOtherFilters && typeof Zotero.Items?.getAsync === "function") {
+      const origWrapperSearch = wrapper.search;
+      wrapper.search = async function (asTempTable) {
+        const ids = await origWrapperSearch.call(this, false);
+        if (!ids?.length) {
+          return asTempTable ? Zotero.Search.idsToTempTable([]) : [];
+        }
+        const excludedLower = new Set(
+          [...excludedTags].map((t) => t.toLowerCase())
+        );
+        const items = await Zotero.Items.getAsync(ids);
+        const filteredIDs = [];
+        for (const item of items) {
+          let ancestor = item;
+          let isExcluded = false;
+          while (ancestor) {
+            const itemTags = ancestor.getTags?.() || [];
+            if (
+              itemTags.some((t) =>
+                excludedLower.has((t.tag || "").toLowerCase())
+              )
+            ) {
+              isExcluded = true;
+              break;
+            }
+            const parentID = ancestor.parentItemID;
+            ancestor = parentID ? Zotero.Items.get(parentID) : null;
+          }
+          if (!isExcluded) {
+            filteredIDs.push(item.id);
+          }
+        }
+        return asTempTable
+          ? Zotero.Search.idsToTempTable(filteredIDs)
+          : filteredIDs;
+      };
+    }
+
     wrapper._tagBooleanExcludedApplied = true;
     this._cachedSearch = wrapper;
     return wrapper;
@@ -450,9 +512,13 @@ function unpatchCore() {
     if (origCollectionRowGetSearchObject) {
       rowProto.getSearchObject = origCollectionRowGetSearchObject;
     }
+    if (origCollectionRowIsSearchMode) {
+      rowProto.isSearchMode = origCollectionRowIsSearchMode;
+    }
   }
   origCollectionRowSetTags = null;
   origCollectionRowGetSearchObject = null;
+  origCollectionRowIsSearchMode = null;
 
   const TagSelector = Zotero?.TagSelector;
   const tsProto = TagSelector?.prototype;
