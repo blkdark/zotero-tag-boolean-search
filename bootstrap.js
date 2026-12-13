@@ -19,6 +19,14 @@ let origTagSelectorClearTagSelection = null;
 let origTagSelectorDeselectAll = null;
 let origTagSelectorComponentDidUpdate = null;
 
+function isSetLike(val) {
+  return Boolean(
+    val &&
+      typeof val.has === "function" &&
+      typeof val[Symbol.iterator] === "function"
+  );
+}
+
 function setsEqual(a, b) {
   if (a.size !== b.size) {
     return false;
@@ -143,12 +151,12 @@ function patchCollectionTreeRow() {
 
   proto.setTags = function (tags) {
     const baseChanged = origCollectionRowSetTags.call(this, tags);
-    const oldExcluded =
-      this._excludedTags instanceof Set ? this._excludedTags : new Set();
-    const newExcluded =
-      tags?._excludedTags instanceof Set
-        ? new Set(tags._excludedTags)
-        : new Set();
+    const oldExcluded = isSetLike(this._excludedTags)
+      ? this._excludedTags
+      : new Set();
+    const newExcluded = isSetLike(tags?._excludedTags)
+      ? new Set(tags._excludedTags)
+      : new Set();
 
     if (!setsEqual(oldExcluded, newExcluded)) {
       this._excludedTags = newExcluded;
@@ -216,7 +224,7 @@ function patchTagSelectorClass() {
 
   proto.getTagSelection = function () {
     const selected = origTagSelectorGetTagSelection.call(this);
-    const result = selected instanceof Set ? new Set(selected) : new Set(selected || []);
+    const result = new Set(isSetLike(selected) ? selected : []);
     result._excludedTags = new Set(getExcludedTags(this));
     return result;
   };
@@ -254,7 +262,7 @@ function patchTagSelectorClass() {
       }
     }
 
-    const scope = result.scope instanceof Set ? new Set(result.scope) : new Set();
+    const scope = new Set(isSetLike(result.scope) ? result.scope : []);
     for (const name of excluded) {
       scope.add(name);
     }
