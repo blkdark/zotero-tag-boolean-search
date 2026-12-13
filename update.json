@@ -1,0 +1,19 @@
+{
+    "addons":  {
+                   "zotero-tag-boolean-search@blkdark.github.io":  {
+                                                                       "updates":  [
+                                                                                       {
+                                                                                           "version":  "1.1.3",
+                                                                                           "update_link":  "https://github.com/blkdark/zotero-tag-boolean-search/releases/download/v1.1.3/zotero-tag-boolean-search.xpi",
+                                                                                           "update_hash":  "sha256:e3fe2e9e33ab038173e7cb1b8e868e5d3f2ab5dba5ee93139d99406880444074",
+                                                                                           "applications":  {
+                                                                                                                "zotero":  {
+                                                                                                                               "strict_min_version":  "9.0",
+                                                                                                                               "strict_max_version":  "10.*"
+                                                                                                                           }
+                                                                                                            }
+                                                                                       }
+                                                                                   ]
+                                                                   }
+               }
+}
