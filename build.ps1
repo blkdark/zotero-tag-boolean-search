@@ -49,5 +49,5 @@ $updateObj = [ordered]@{
 $jsonText = ($updateObj | ConvertTo-Json -Depth 10) + "`n"
 [System.IO.File]::WriteAllText($updateJsonPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
 
-Write-Host "Generado correctamente: $xpiPath" -ForegroundColor Green
-Write-Host "Actualizado: $updateJsonPath (v$version, sha256:$hash)" -ForegroundColor Green
+Write-Host "Successfully built: $xpiPath" -ForegroundColor Green
+Write-Host "Updated: $updateJsonPath (v$version, sha256:$hash)" -ForegroundColor Green

@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Quick Search Tag Boolean",
-  "version": "1.1.3",
-  "description": "Agrega la opción \"no tag\" al menú contextual del selector de etiquetas en Zotero 10 para excluir ítems con esa etiqueta (resaltándola en rojo).",
+  "version": "1.1.4",
+  "description": "Adds a \"no tag\" context menu option to the Zotero 10 tag selector to exclude items with that tag (highlighting it in red).",
   "applications": {
     "zotero": {
       "id": "zotero-tag-boolean-search@blkdark.github.io",
