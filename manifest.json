@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Quick Search Tag Boolean",
-  "version": "1.0.1",
-  "description": "Soporte para búsqueda booleana de etiquetas (#tag, -#tag y #\"tag con espacios\") en la barra de búsqueda rápida de Zotero 10.",
+  "version": "1.1.0",
+  "description": "Agrega la opción \"no tag\" al menú contextual del selector de etiquetas en Zotero 10 para excluir ítems con esa etiqueta (resaltándola en rojo).",
   "applications": {
     "zotero": {
       "id": "zotero-tag-boolean-search@blkdark.github.io",
