@@ -50,6 +50,29 @@ function getExcludedTags(tagSelector) {
   return tagSelector._excludedTags;
 }
 
+function getTagNameFromElement(el) {
+  if (!el) {
+    return "";
+  }
+  const labelEl = el.querySelector("span");
+  return labelEl ? labelEl.textContent : el.textContent;
+}
+
+function toggleExcludedTag(win, ts, tagName) {
+  if (!ts || !tagName) {
+    return;
+  }
+  attachTagSelectorInstance(ts, win);
+  const excluded = getExcludedTags(ts);
+  if (excluded.has(tagName)) {
+    excluded.delete(tagName);
+  } else {
+    excluded.add(tagName);
+    ts.selectedTags?.delete(tagName);
+  }
+  void applyTagSelectionChange(win, ts);
+}
+
 function syncExcludedTagStyles(win) {
   const doc = win?.document;
   if (!doc) {
@@ -58,8 +81,7 @@ function syncExcludedTagStyles(win) {
   const excluded = getExcludedTags(win.ZoteroPane?.tagSelector);
   const items = doc.querySelectorAll("#zotero-tag-selector .tag-selector-item");
   for (const el of items) {
-    const labelEl = el.querySelector("span");
-    const name = labelEl ? labelEl.textContent : el.textContent;
+    const name = getTagNameFromElement(el);
     const shouldExclude = excluded.has(name);
     const hasClass = el.classList.contains(EXCLUDED_CLASS);
     if (shouldExclude && !hasClass) {
@@ -403,15 +425,64 @@ function patchWindow(win) {
   menuItem.setAttribute("type", "checkbox");
   menuItem.setAttribute("label", "no tag");
 
-  const onPopupShowing = () => {
+  let lastContextTagName = null;
+
+  const onTagContextCapture = (ev) => {
+    const itemEl = ev.target?.closest?.(".tag-selector-item");
+    if (!itemEl) {
+      lastContextTagName = null;
+      return;
+    }
+    const tagName = getTagNameFromElement(itemEl);
+    lastContextTagName = tagName || null;
+    const ts = win.ZoteroPane?.tagSelector;
+    if (ts && tagName) {
+      ts.contextTag = { ...(ts.contextTag || {}), name: tagName };
+    }
+  };
+
+  const onTagMouseDownCapture = (ev) => {
+    if (ev.button !== 1) {
+      return;
+    }
+    const itemEl = ev.target?.closest?.(".tag-selector-item");
+    if (!itemEl) {
+      return;
+    }
+    // Prevent Windows middle-click autoscroll on tag items
+    ev.preventDefault();
+    ev.stopPropagation();
+  };
+
+  const onTagAuxClickCapture = (ev) => {
+    if (ev.button !== 1) {
+      return;
+    }
+    const itemEl = ev.target?.closest?.(".tag-selector-item");
+    if (!itemEl) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    const tagName = getTagNameFromElement(itemEl);
+    const ts = win.ZoteroPane?.tagSelector;
+    toggleExcludedTag(win, ts, tagName);
+  };
+
+  const onPopupShowing = (ev) => {
+    if (ev?.target && ev.target !== tagMenu) {
+      return;
+    }
     const ts = win.ZoteroPane?.tagSelector;
     if (ts) {
       attachTagSelectorInstance(ts, win);
     }
-    const tagName = ts?.contextTag?.name;
+    const tagName = lastContextTagName || ts?.contextTag?.name || "";
     const excluded = getExcludedTags(ts);
+    const isExcluded = Boolean(tagName && excluded.has(tagName));
     menuItem.disabled = !tagName;
-    if (tagName && excluded.has(tagName)) {
+    menuItem.checked = isExcluded;
+    if (isExcluded) {
       menuItem.setAttribute("checked", "true");
     } else {
       menuItem.removeAttribute("checked");
@@ -421,19 +492,9 @@ function patchWindow(win) {
   const onCommand = (ev) => {
     ev.stopPropagation();
     const ts = win.ZoteroPane?.tagSelector;
-    const tagName = ts?.contextTag?.name;
-    if (!ts || !tagName) {
-      return;
-    }
-    attachTagSelectorInstance(ts, win);
-    const excluded = getExcludedTags(ts);
-    if (excluded.has(tagName)) {
-      excluded.delete(tagName);
-    } else {
-      excluded.add(tagName);
-      ts.selectedTags?.delete(tagName);
-    }
-    void applyTagSelectionChange(win, ts);
+    const tagName = lastContextTagName || ts?.contextTag?.name || "";
+    lastContextTagName = null;
+    toggleExcludedTag(win, ts, tagName);
   };
 
   tagMenu.addEventListener("popupshowing", onPopupShowing);
@@ -443,23 +504,32 @@ function patchWindow(win) {
 
   const tagSelectorEl = doc.getElementById("zotero-tag-selector");
   let observer = null;
-  if (tagSelectorEl && typeof win.MutationObserver === "function") {
-    observer = new win.MutationObserver(() => syncExcludedTagStyles(win));
-    observer.observe(tagSelectorEl, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: ["class"],
-    });
+  if (tagSelectorEl) {
+    tagSelectorEl.addEventListener("contextmenu", onTagContextCapture, true);
+    tagSelectorEl.addEventListener("mousedown", onTagMouseDownCapture, true);
+    tagSelectorEl.addEventListener("auxclick", onTagAuxClickCapture, true);
+    if (typeof win.MutationObserver === "function") {
+      observer = new win.MutationObserver(() => syncExcludedTagStyles(win));
+      observer.observe(tagSelectorEl, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["class"],
+      });
+    }
   }
 
   patchedWindows.set(win, {
     tagMenu,
+    tagSelectorEl,
     separator,
     menuItem,
     onPopupShowing,
     onCommand,
+    onTagContextCapture,
+    onTagMouseDownCapture,
+    onTagAuxClickCapture,
     observer,
   });
 
@@ -477,6 +547,21 @@ function unpatchWindow(win) {
   patchedWindows.delete(win);
 
   state.observer?.disconnect();
+  state.tagSelectorEl?.removeEventListener(
+    "contextmenu",
+    state.onTagContextCapture,
+    true
+  );
+  state.tagSelectorEl?.removeEventListener(
+    "mousedown",
+    state.onTagMouseDownCapture,
+    true
+  );
+  state.tagSelectorEl?.removeEventListener(
+    "auxclick",
+    state.onTagAuxClickCapture,
+    true
+  );
   state.tagMenu?.removeEventListener("popupshowing", state.onPopupShowing);
   state.menuItem?.removeEventListener("command", state.onCommand);
   state.menuItem?.remove();
