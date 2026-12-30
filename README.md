@@ -1,6 +1,6 @@
-# Quick Search Tag Boolean (Zotero 10)
+# Quick Search Tag Boolean (Zotero 10 & 11)
 
-Lightweight **Zotero 10** plugin that adds boolean tag exclusion directly from the **Tag Selector** (the bottom-left panel below your libraries and collections).
+Lightweight **Zotero 10 / 11** plugin that adds boolean tag exclusion directly from the **Tag Selector** (the bottom-left panel below your libraries and collections).
 
 ## Features
 
@@ -11,10 +11,10 @@ Lightweight **Zotero 10** plugin that adds boolean tag exclusion directly from t
 - **Read-only** on your library: never modifies `zotero.sqlite`, tags, or attachments.
 - Works across libraries, collections, multi-selected collections, saved searches, and trash.
 
-## Installation in Zotero 10 (Windows)
+## Installation in Zotero 10 / 11 (Windows)
 
 1. Download `zotero-tag-boolean-search.xpi` from [Releases](../../releases) (or build it with `.\build.ps1`).
-2. In Zotero 10, open **Settings → Advanced → Config Editor**, search for `xpinstall.signatures.required`, and set it to `false`.
+2. In Zotero 10 / 11, open **Settings → Advanced → Config Editor**, search for `xpinstall.signatures.required`, and set it to `false`.
 3. Open **Tools → Add-ons** → gear icon (`⚙`) → **Install Add-on From File...** and select `zotero-tag-boolean-search.xpi`.
 
 ## Building and Releasing New Versions (Check for Updates)

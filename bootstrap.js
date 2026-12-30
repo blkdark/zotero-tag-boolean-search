@@ -6,19 +6,17 @@ const MENU_ITEM_ID = "zotero-tag-boolean-no-tag";
 const MENU_SEP_ID = "zotero-tag-boolean-separator";
 const STYLE_ID = "zotero-tag-boolean-style";
 const EXCLUDED_CLASS = "zotero-tag-excluded";
+const TAG_SELECTOR_MATCH = "#zotero-tag-selector, .zotero-tag-selector";
 
 const patchedWindows = new Map();
 const patchedTagSelectors = new WeakMap();
+const patchedTagSelectorClasses = new Map();
+const tagSelectorByElement = new WeakMap();
+const elementByTagSelector = new WeakMap();
 
 let origCollectionRowSetTags = null;
 let origCollectionRowGetSearchObject = null;
 let origCollectionRowIsSearchMode = null;
-let origTagSelectorInit = null;
-let origTagSelectorGetTagsAndScope = null;
-let origTagSelectorGetTagSelection = null;
-let origTagSelectorClearTagSelection = null;
-let origTagSelectorDeselectAll = null;
-let origTagSelectorComponentDidUpdate = null;
 
 function isSetLike(val) {
   return Boolean(
@@ -58,6 +56,129 @@ function getTagNameFromElement(el) {
   return labelEl ? labelEl.textContent : el.textContent;
 }
 
+function getAllTagSelectorsInWindow(win) {
+  const list = [];
+  const seen = new Set();
+  const add = (ts) => {
+    if (ts && !seen.has(ts)) {
+      seen.add(ts);
+      list.push(ts);
+    }
+  };
+  for (const view of win?.ZoteroPane?.libraryViews || []) {
+    add(view?.tagSelector);
+  }
+  add(win?.ZoteroPane?.tagSelector);
+  return list;
+}
+
+function findElementForTagSelector(tagSelector, win) {
+  const cached = elementByTagSelector.get(tagSelector);
+  if (cached) {
+    return cached;
+  }
+  if (tagSelector?.props?.element) {
+    return tagSelector.props.element;
+  }
+  for (const view of win?.ZoteroPane?.libraryViews || []) {
+    if (view?.tagSelector === tagSelector) {
+      return view.getElement?.("zotero-tag-selector") || null;
+    }
+  }
+  const doc = win?.document;
+  if (!doc) {
+    return null;
+  }
+  if (typeof tagSelector?.props?.container === "string") {
+    return (
+      doc
+        .getElementById(tagSelector.props.container)
+        ?.querySelector(TAG_SELECTOR_MATCH) || null
+    );
+  }
+  if (tagSelector?.props?.container?.querySelector) {
+    return tagSelector.props.container.querySelector(TAG_SELECTOR_MATCH);
+  }
+  return doc.getElementById("zotero-tag-selector");
+}
+
+function findTagSelectorForElement(tagSelectorEl, win) {
+  if (!tagSelectorEl) {
+    return win?.ZoteroPane?.tagSelector || null;
+  }
+  const mapped = tagSelectorByElement.get(tagSelectorEl);
+  if (mapped) {
+    return mapped;
+  }
+  for (const view of win?.ZoteroPane?.libraryViews || []) {
+    if (
+      view?.tagSelector &&
+      view.getElement?.("zotero-tag-selector") === tagSelectorEl
+    ) {
+      tagSelectorByElement.set(tagSelectorEl, view.tagSelector);
+      elementByTagSelector.set(view.tagSelector, tagSelectorEl);
+      return view.tagSelector;
+    }
+  }
+  return win?.ZoteroPane?.tagSelector || null;
+}
+
+function syncExcludedTagStylesForElement(tagSelectorEl, tagSelector) {
+  if (!tagSelectorEl) {
+    return;
+  }
+  const excluded = getExcludedTags(tagSelector);
+  const items = tagSelectorEl.querySelectorAll(".tag-selector-item");
+  for (const el of items) {
+    const name = getTagNameFromElement(el);
+    const shouldExclude = excluded.has(name);
+    const hasClass = el.classList.contains(EXCLUDED_CLASS);
+    if (shouldExclude && !hasClass) {
+      el.classList.add(EXCLUDED_CLASS);
+    } else if (!shouldExclude && hasClass) {
+      el.classList.remove(EXCLUDED_CLASS);
+    }
+  }
+}
+
+function syncExcludedTagStyles(win, tagSelector = null) {
+  const doc = win?.document;
+  if (!doc) {
+    return;
+  }
+  if (tagSelector) {
+    const el = findElementForTagSelector(tagSelector, win);
+    if (el) {
+      syncExcludedTagStylesForElement(el, tagSelector);
+      return;
+    }
+  }
+  const containers = doc.querySelectorAll(TAG_SELECTOR_MATCH);
+  for (const el of containers) {
+    const ts = findTagSelectorForElement(el, win);
+    syncExcludedTagStylesForElement(el, ts);
+  }
+}
+
+function scheduleSyncExcludedTagStyles(win, tagSelector = null) {
+  syncExcludedTagStyles(win, tagSelector);
+  if (typeof win?.requestAnimationFrame === "function") {
+    win.requestAnimationFrame(() => syncExcludedTagStyles(win, tagSelector));
+  }
+}
+
+async function applyTagSelectionChange(win, tagSelector) {
+  if (typeof tagSelector?.props?.onSelection === "function") {
+    await tagSelector.props.onSelection(tagSelector.getTagSelection());
+  } else if (win?.ZoteroPane?.updateTagFilter) {
+    await win.ZoteroPane.updateTagFilter();
+  }
+  if (typeof tagSelector?.forceUpdate === "function") {
+    tagSelector.forceUpdate();
+  }
+  scheduleSyncExcludedTagStyles(win, tagSelector);
+}
+
 function toggleExcludedTag(win, ts, tagName) {
   if (!ts || !tagName) {
     return;
@@ -73,46 +194,18 @@ function toggleExcludedTag(win, ts, tagName) {
   void applyTagSelectionChange(win, ts);
 }
 
-function syncExcludedTagStyles(win) {
-  const doc = win?.document;
-  if (!doc) {
+function attachTagSelectorInstance(tagSelector, win, domEl = null) {
+  if (!tagSelector) {
     return;
   }
-  const excluded = getExcludedTags(win.ZoteroPane?.tagSelector);
-  const items = doc.querySelectorAll("#zotero-tag-selector .tag-selector-item");
-  for (const el of items) {
-    const name = getTagNameFromElement(el);
-    const shouldExclude = excluded.has(name);
-    const hasClass = el.classList.contains(EXCLUDED_CLASS);
-    if (shouldExclude && !hasClass) {
-      el.classList.add(EXCLUDED_CLASS);
-    } else if (!shouldExclude && hasClass) {
-      el.classList.remove(EXCLUDED_CLASS);
-    }
+  const resolvedEl = domEl || findElementForTagSelector(tagSelector, win);
+  if (resolvedEl) {
+    tagSelectorByElement.set(resolvedEl, tagSelector);
+    elementByTagSelector.set(tagSelector, resolvedEl);
+    observeTagSelectorElement(win, resolvedEl);
   }
-}
 
-function scheduleSyncExcludedTagStyles(win) {
-  syncExcludedTagStyles(win);
-  if (typeof win?.requestAnimationFrame === "function") {
-    win.requestAnimationFrame(() => syncExcludedTagStyles(win));
-  }
-}
-
-async function applyTagSelectionChange(win, tagSelector) {
-  if (typeof tagSelector?.props?.onSelection === "function") {
-    await tagSelector.props.onSelection(tagSelector.getTagSelection());
-  } else if (win?.ZoteroPane?.updateTagFilter) {
-    await win.ZoteroPane.updateTagFilter();
-  }
-  if (typeof tagSelector?.forceUpdate === "function") {
-    tagSelector.forceUpdate();
-  }
-  scheduleSyncExcludedTagStyles(win);
-}
-
-function attachTagSelectorInstance(tagSelector, win) {
-  if (!tagSelector || patchedTagSelectors.has(tagSelector)) {
+  if (patchedTagSelectors.has(tagSelector)) {
     return;
   }
   getExcludedTags(tagSelector);
@@ -156,7 +249,7 @@ function findWindowForTagSelector(tagSelector) {
     return meta.win;
   }
   for (const win of Zotero.getMainWindows()) {
-    if (win.ZoteroPane?.tagSelector === tagSelector) {
+    if (getAllTagSelectorsInWindow(win).includes(tagSelector)) {
       return win;
     }
   }
@@ -216,7 +309,10 @@ function patchCollectionTreeRow() {
     const wrapper = new Zotero.Search();
     if (this.isFeeds?.()) {
       wrapper.addCondition("feed", true);
-    } else if (this.ref?.libraryID !== undefined && this.ref?.libraryID !== null) {
+    } else if (
+      this.ref?.libraryID !== undefined &&
+      this.ref?.libraryID !== null
+    ) {
       wrapper.libraryID = this.ref.libraryID;
     }
 
@@ -282,94 +378,104 @@ function patchCollectionTreeRow() {
   };
 }
 
-function patchTagSelectorClass() {
-  const TagSelector = Zotero?.TagSelector;
-  const proto = TagSelector?.prototype;
-  if (!TagSelector || !proto || origTagSelectorGetTagsAndScope) {
-    return;
-  }
+function patchTagSelectorClass(win = null) {
+  // Zotero 11 exposes TagSelectorContainer per window; Zotero 10 uses Zotero.TagSelector
+  const candidates = [win?.TagSelectorContainer, Zotero?.TagSelector].filter(
+    Boolean
+  );
 
-  origTagSelectorInit = TagSelector.init;
-  origTagSelectorGetTagsAndScope = proto.getTagsAndScope;
-  origTagSelectorGetTagSelection = proto.getTagSelection;
-  origTagSelectorClearTagSelection = proto.clearTagSelection;
-  origTagSelectorDeselectAll = proto.deselectAll;
-  origTagSelectorComponentDidUpdate = proto.componentDidUpdate;
-
-  TagSelector.init = async function (domEl, opts) {
-    const instance = await origTagSelectorInit.call(this, domEl, opts);
-    const win = domEl?.ownerDocument?.defaultView || findWindowForTagSelector(instance);
-    if (instance && win) {
-      attachTagSelectorInstance(instance, win);
-      syncExcludedTagStyles(win);
-    }
-    return instance;
-  };
-
-  proto.getTagSelection = function () {
-    const selected = origTagSelectorGetTagSelection.call(this);
-    const result = new Set(isSetLike(selected) ? selected : []);
-    result._excludedTags = new Set(getExcludedTags(this));
-    return result;
-  };
-
-  proto.clearTagSelection = function () {
-    getExcludedTags(this).clear();
-    origTagSelectorClearTagSelection.call(this);
-    const win = findWindowForTagSelector(this);
-    if (win) {
-      syncExcludedTagStyles(win);
-    }
-  };
-
-  proto.deselectAll = function () {
-    getExcludedTags(this).clear();
-    origTagSelectorDeselectAll.call(this);
-    const win = findWindowForTagSelector(this);
-    if (win) {
-      syncExcludedTagStyles(win);
-    }
-  };
-
-  proto.getTagsAndScope = async function () {
-    const result = await origTagSelectorGetTagsAndScope.call(this);
-    const excluded = getExcludedTags(this);
-    if (!excluded.size || !result) {
-      return result;
+  for (const TagSelector of candidates) {
+    const proto = TagSelector?.prototype;
+    if (!proto || patchedTagSelectorClasses.has(TagSelector)) {
+      continue;
     }
 
-    const existing = new Set((result.tags || []).map((t) => t.tag));
-    const missing = [];
-    for (const name of excluded) {
-      if (!existing.has(name)) {
-        missing.push({ tag: name, type: 0 });
+    const originals = {
+      init: TagSelector.init,
+      getTagsAndScope: proto.getTagsAndScope,
+      getTagSelection: proto.getTagSelection,
+      clearTagSelection: proto.clearTagSelection,
+      deselectAll: proto.deselectAll,
+      componentDidUpdate: proto.componentDidUpdate,
+    };
+    patchedTagSelectorClasses.set(TagSelector, originals);
+
+    TagSelector.init = async function (domEl, opts) {
+      const instance = await originals.init.call(this, domEl, opts);
+      const targetWin =
+        domEl?.ownerDocument?.defaultView || findWindowForTagSelector(instance);
+      if (instance && targetWin) {
+        attachTagSelectorInstance(instance, targetWin, domEl);
+        syncExcludedTagStyles(targetWin, instance);
       }
-    }
+      return instance;
+    };
 
-    const scope = new Set(isSetLike(result.scope) ? result.scope : []);
-    for (const name of excluded) {
-      scope.add(name);
-    }
+    proto.getTagSelection = function () {
+      const selected = originals.getTagSelection.call(this);
+      const result = new Set(isSetLike(selected) ? selected : []);
+      result._excludedTags = new Set(getExcludedTags(this));
+      return result;
+    };
 
-    if (!missing.length) {
-      return { ...result, scope };
-    }
+    proto.clearTagSelection = function () {
+      getExcludedTags(this).clear();
+      originals.clearTagSelection.call(this);
+      const targetWin = findWindowForTagSelector(this);
+      if (targetWin) {
+        syncExcludedTagStyles(targetWin, this);
+      }
+    };
 
-    const tags = [...(result.tags || []), ...missing];
-    this.sortTags(tags);
-    return { ...result, tags, scope };
-  };
+    proto.deselectAll = function () {
+      getExcludedTags(this).clear();
+      originals.deselectAll.call(this);
+      const targetWin = findWindowForTagSelector(this);
+      if (targetWin) {
+        syncExcludedTagStyles(targetWin, this);
+      }
+    };
 
-  proto.componentDidUpdate = function (prevProps, prevState) {
-    if (origTagSelectorComponentDidUpdate) {
-      origTagSelectorComponentDidUpdate.call(this, prevProps, prevState);
-    }
-    const win = findWindowForTagSelector(this);
-    if (win) {
-      attachTagSelectorInstance(this, win);
-      scheduleSyncExcludedTagStyles(win);
-    }
-  };
+    proto.getTagsAndScope = async function () {
+      const result = await originals.getTagsAndScope.call(this);
+      const excluded = getExcludedTags(this);
+      if (!excluded.size || !result) {
+        return result;
+      }
+
+      const existing = new Set((result.tags || []).map((t) => t.tag));
+      const missing = [];
+      for (const name of excluded) {
+        if (!existing.has(name)) {
+          missing.push({ tag: name, type: 0 });
+        }
+      }
+
+      const scope = new Set(isSetLike(result.scope) ? result.scope : []);
+      for (const name of excluded) {
+        scope.add(name);
+      }
+
+      if (!missing.length) {
+        return { ...result, scope };
+      }
+
+      const tags = [...(result.tags || []), ...missing];
+      this.sortTags(tags);
+      return { ...result, tags, scope };
+    };
+
+    proto.componentDidUpdate = function (prevProps, prevState) {
+      if (originals.componentDidUpdate) {
+        originals.componentDidUpdate.call(this, prevProps, prevState);
+      }
+      const targetWin = findWindowForTagSelector(this);
+      if (targetWin) {
+        attachTagSelectorInstance(this, targetWin);
+        scheduleSyncExcludedTagStyles(targetWin, this);
+      }
+    };
+  }
 }
 
 function injectStyles(doc) {
@@ -379,19 +485,19 @@ function injectStyles(doc) {
   const style = doc.createElement("style");
   style.id = STYLE_ID;
   style.textContent = `
-    #zotero-tag-selector .tag-selector-item.${EXCLUDED_CLASS},
-    #zotero-tag-selector .tag-selector-item.${EXCLUDED_CLASS}.colored {
+    :is(${TAG_SELECTOR_MATCH}) .tag-selector-item.${EXCLUDED_CLASS},
+    :is(${TAG_SELECTOR_MATCH}) .tag-selector-item.${EXCLUDED_CLASS}.colored {
       color: #ffffff !important;
       background-color: #d93025 !important;
       font-weight: 600 !important;
       opacity: 1 !important;
       cursor: pointer !important;
     }
-    #zotero-tag-selector .tag-selector-item.${EXCLUDED_CLASS}:hover,
-    #zotero-tag-selector .tag-selector-item.${EXCLUDED_CLASS}.colored:hover {
+    :is(${TAG_SELECTOR_MATCH}) .tag-selector-item.${EXCLUDED_CLASS}:hover,
+    :is(${TAG_SELECTOR_MATCH}) .tag-selector-item.${EXCLUDED_CLASS}.colored:hover {
       background-color: #b3261e !important;
     }
-    #zotero-tag-selector .tag-selector-item.${EXCLUDED_CLASS}.colored::before {
+    :is(${TAG_SELECTOR_MATCH}) .tag-selector-item.${EXCLUDED_CLASS}.colored::before {
       background-color: #ffffff !important;
       border-color: #ffffff !important;
     }
@@ -399,17 +505,50 @@ function injectStyles(doc) {
   (doc.head || doc.documentElement).appendChild(style);
 }
 
-function patchWindow(win) {
-  if (!win || patchedWindows.has(win)) {
+function observeTagSelectorElement(win, tagSelectorEl) {
+  const state = patchedWindows.get(win);
+  if (
+    !state ||
+    !tagSelectorEl ||
+    state.observers.has(tagSelectorEl) ||
+    typeof win.MutationObserver !== "function"
+  ) {
     return;
   }
+  const observer = new win.MutationObserver(() => {
+    const ts = findTagSelectorForElement(tagSelectorEl, win);
+    syncExcludedTagStylesForElement(tagSelectorEl, ts);
+  });
+  observer.observe(tagSelectorEl, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["class"],
+  });
+  state.observers.set(tagSelectorEl, observer);
+}
+
+function patchWindow(win) {
+  if (!win) {
+    return;
+  }
+  patchCollectionTreeRow();
+  patchTagSelectorClass(win);
+
+  if (patchedWindows.has(win)) {
+    for (const ts of getAllTagSelectorsInWindow(win)) {
+      attachTagSelectorInstance(ts, win);
+      syncExcludedTagStyles(win, ts);
+    }
+    return;
+  }
+
   const doc = win.document;
   if (!doc) {
     return;
   }
 
-  patchCollectionTreeRow();
-  patchTagSelectorClass();
   injectStyles(doc);
 
   const tagMenu = doc.getElementById("tag-menu");
@@ -426,16 +565,20 @@ function patchWindow(win) {
   menuItem.setAttribute("label", "no tag");
 
   let lastContextTagName = null;
+  let lastContextTagSelector = null;
 
   const onTagContextCapture = (ev) => {
     const itemEl = ev.target?.closest?.(".tag-selector-item");
-    if (!itemEl) {
+    const containerEl = itemEl?.closest?.(TAG_SELECTOR_MATCH);
+    if (!itemEl || !containerEl) {
       lastContextTagName = null;
+      lastContextTagSelector = null;
       return;
     }
     const tagName = getTagNameFromElement(itemEl);
+    const ts = findTagSelectorForElement(containerEl, win);
     lastContextTagName = tagName || null;
-    const ts = win.ZoteroPane?.tagSelector;
+    lastContextTagSelector = ts || null;
     if (ts && tagName) {
       ts.contextTag = { ...(ts.contextTag || {}), name: tagName };
     }
@@ -446,7 +589,8 @@ function patchWindow(win) {
       return;
     }
     const itemEl = ev.target?.closest?.(".tag-selector-item");
-    if (!itemEl) {
+    const containerEl = itemEl?.closest?.(TAG_SELECTOR_MATCH);
+    if (!itemEl || !containerEl) {
       return;
     }
     // Prevent Windows middle-click autoscroll on tag items
@@ -459,13 +603,14 @@ function patchWindow(win) {
       return;
     }
     const itemEl = ev.target?.closest?.(".tag-selector-item");
-    if (!itemEl) {
+    const containerEl = itemEl?.closest?.(TAG_SELECTOR_MATCH);
+    if (!itemEl || !containerEl) {
       return;
     }
     ev.preventDefault();
     ev.stopPropagation();
     const tagName = getTagNameFromElement(itemEl);
-    const ts = win.ZoteroPane?.tagSelector;
+    const ts = findTagSelectorForElement(containerEl, win);
     toggleExcludedTag(win, ts, tagName);
   };
 
@@ -473,7 +618,7 @@ function patchWindow(win) {
     if (ev?.target && ev.target !== tagMenu) {
       return;
     }
-    const ts = win.ZoteroPane?.tagSelector;
+    const ts = lastContextTagSelector || win.ZoteroPane?.tagSelector;
     if (ts) {
       attachTagSelectorInstance(ts, win);
     }
@@ -491,9 +636,10 @@ function patchWindow(win) {
 
   const onCommand = (ev) => {
     ev.stopPropagation();
-    const ts = win.ZoteroPane?.tagSelector;
+    const ts = lastContextTagSelector || win.ZoteroPane?.tagSelector;
     const tagName = lastContextTagName || ts?.contextTag?.name || "";
     lastContextTagName = null;
+    lastContextTagSelector = null;
     toggleExcludedTag(win, ts, tagName);
   };
 
@@ -502,27 +648,13 @@ function patchWindow(win) {
   tagMenu.appendChild(separator);
   tagMenu.appendChild(menuItem);
 
-  const tagSelectorEl = doc.getElementById("zotero-tag-selector");
-  let observer = null;
-  if (tagSelectorEl) {
-    tagSelectorEl.addEventListener("contextmenu", onTagContextCapture, true);
-    tagSelectorEl.addEventListener("mousedown", onTagMouseDownCapture, true);
-    tagSelectorEl.addEventListener("auxclick", onTagAuxClickCapture, true);
-    if (typeof win.MutationObserver === "function") {
-      observer = new win.MutationObserver(() => syncExcludedTagStyles(win));
-      observer.observe(tagSelectorEl, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: ["class"],
-      });
-    }
-  }
+  doc.addEventListener("contextmenu", onTagContextCapture, true);
+  doc.addEventListener("mousedown", onTagMouseDownCapture, true);
+  doc.addEventListener("auxclick", onTagAuxClickCapture, true);
 
   patchedWindows.set(win, {
+    doc,
     tagMenu,
-    tagSelectorEl,
     separator,
     menuItem,
     onPopupShowing,
@@ -530,12 +662,15 @@ function patchWindow(win) {
     onTagContextCapture,
     onTagMouseDownCapture,
     onTagAuxClickCapture,
-    observer,
+    observers: new Map(),
   });
 
-  if (win.ZoteroPane?.tagSelector) {
-    attachTagSelectorInstance(win.ZoteroPane.tagSelector, win);
-    syncExcludedTagStyles(win);
+  for (const el of doc.querySelectorAll(TAG_SELECTOR_MATCH)) {
+    observeTagSelectorElement(win, el);
+  }
+  for (const ts of getAllTagSelectorsInWindow(win)) {
+    attachTagSelectorInstance(ts, win);
+    syncExcludedTagStyles(win, ts);
   }
 }
 
@@ -546,30 +681,21 @@ function unpatchWindow(win) {
   }
   patchedWindows.delete(win);
 
-  state.observer?.disconnect();
-  state.tagSelectorEl?.removeEventListener(
-    "contextmenu",
-    state.onTagContextCapture,
-    true
-  );
-  state.tagSelectorEl?.removeEventListener(
-    "mousedown",
-    state.onTagMouseDownCapture,
-    true
-  );
-  state.tagSelectorEl?.removeEventListener(
-    "auxclick",
-    state.onTagAuxClickCapture,
-    true
-  );
+  for (const observer of state.observers.values()) {
+    observer.disconnect();
+  }
+  state.observers.clear();
+
+  state.doc?.removeEventListener("contextmenu", state.onTagContextCapture, true);
+  state.doc?.removeEventListener("mousedown", state.onTagMouseDownCapture, true);
+  state.doc?.removeEventListener("auxclick", state.onTagAuxClickCapture, true);
   state.tagMenu?.removeEventListener("popupshowing", state.onPopupShowing);
   state.menuItem?.removeEventListener("command", state.onCommand);
   state.menuItem?.remove();
   state.separator?.remove();
-  win.document?.getElementById(STYLE_ID)?.remove();
+  state.doc?.getElementById(STYLE_ID)?.remove();
 
-  const ts = win.ZoteroPane?.tagSelector;
-  if (ts) {
+  for (const ts of getAllTagSelectorsInWindow(win)) {
     const meta = patchedTagSelectors.get(ts);
     if (meta?.origHandleTagSelected) {
       ts.handleTagSelected = meta.origHandleTagSelected;
@@ -581,9 +707,13 @@ function unpatchWindow(win) {
 
     const hadExcluded = ts._excludedTags?.size > 0;
     ts._excludedTags?.clear();
-    syncExcludedTagStyles(win);
-    if (hadExcluded && win.ZoteroPane?.updateTagFilter) {
-      void win.ZoteroPane.updateTagFilter();
+    syncExcludedTagStyles(win, ts);
+    if (hadExcluded) {
+      if (typeof ts.props?.onSelection === "function") {
+        void ts.props.onSelection(ts.getTagSelection());
+      } else if (win.ZoteroPane?.updateTagFilter) {
+        void win.ZoteroPane.updateTagFilter();
+      }
     }
   }
 }
@@ -605,34 +735,30 @@ function unpatchCore() {
   origCollectionRowGetSearchObject = null;
   origCollectionRowIsSearchMode = null;
 
-  const TagSelector = Zotero?.TagSelector;
-  const tsProto = TagSelector?.prototype;
-  if (TagSelector && tsProto) {
-    if (origTagSelectorInit) {
-      TagSelector.init = origTagSelectorInit;
-    }
-    if (origTagSelectorGetTagsAndScope) {
-      tsProto.getTagsAndScope = origTagSelectorGetTagsAndScope;
-    }
-    if (origTagSelectorGetTagSelection) {
-      tsProto.getTagSelection = origTagSelectorGetTagSelection;
-    }
-    if (origTagSelectorClearTagSelection) {
-      tsProto.clearTagSelection = origTagSelectorClearTagSelection;
-    }
-    if (origTagSelectorDeselectAll) {
-      tsProto.deselectAll = origTagSelectorDeselectAll;
-    }
-    if (origTagSelectorComponentDidUpdate) {
-      tsProto.componentDidUpdate = origTagSelectorComponentDidUpdate;
+  for (const [TagSelector, originals] of patchedTagSelectorClasses.entries()) {
+    const tsProto = TagSelector?.prototype;
+    if (TagSelector && tsProto) {
+      if (originals.init) {
+        TagSelector.init = originals.init;
+      }
+      if (originals.getTagsAndScope) {
+        tsProto.getTagsAndScope = originals.getTagsAndScope;
+      }
+      if (originals.getTagSelection) {
+        tsProto.getTagSelection = originals.getTagSelection;
+      }
+      if (originals.clearTagSelection) {
+        tsProto.clearTagSelection = originals.clearTagSelection;
+      }
+      if (originals.deselectAll) {
+        tsProto.deselectAll = originals.deselectAll;
+      }
+      if (originals.componentDidUpdate) {
+        tsProto.componentDidUpdate = originals.componentDidUpdate;
+      }
     }
   }
-  origTagSelectorInit = null;
-  origTagSelectorGetTagsAndScope = null;
-  origTagSelectorGetTagSelection = null;
-  origTagSelectorClearTagSelection = null;
-  origTagSelectorDeselectAll = null;
-  origTagSelectorComponentDidUpdate = null;
+  patchedTagSelectorClasses.clear();
 }
 
 async function startup() {
@@ -643,7 +769,6 @@ async function startup() {
     await Zotero.initializationPromise;
   }
   patchCollectionTreeRow();
-  patchTagSelectorClass();
   for (const win of Zotero.getMainWindows()) {
     patchWindow(win);
   }
@@ -662,6 +787,30 @@ function onMainWindowLoad({ window }) {
 
 function onMainWindowUnload({ window }) {
   unpatchWindow(window);
+}
+
+function onLibraryViewLoad({ window, libraryView }) {
+  patchWindow(window);
+  if (libraryView?.tagSelector) {
+    attachTagSelectorInstance(
+      libraryView.tagSelector,
+      window,
+      libraryView.getElement?.("zotero-tag-selector") || null
+    );
+    syncExcludedTagStyles(window, libraryView.tagSelector);
+  }
+}
+
+function onLibraryViewUnload({ window, libraryView }) {
+  const state = patchedWindows.get(window);
+  const el = libraryView?.getElement?.("zotero-tag-selector");
+  if (state && el) {
+    state.observers.get(el)?.disconnect();
+    state.observers.delete(el);
+  }
+  if (libraryView?.tagSelector) {
+    patchedTagSelectors.delete(libraryView.tagSelector);
+  }
 }
 
 function install() {}
