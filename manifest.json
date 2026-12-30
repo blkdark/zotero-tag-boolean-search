@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Quick Search Tag Boolean",
-  "version": "1.1.6",
-  "description": "Adds a \"no tag\" context menu option (and middle-click shortcut) to the Zotero 10 tag selector to exclude items with that tag (highlighting it in red).",
+  "version": "1.1.7",
+  "description": "Adds a \"no tag\" context menu option (and middle-click shortcut) to the Zotero tag selector to exclude items with that tag (highlighting it in red).",
   "author": "blkdark",
   "homepage_url": "https://github.com/blkdark/zotero-tag-boolean-search",
   "applications": {
@@ -10,7 +10,7 @@
       "id": "zotero-tag-boolean-search@blkdark.github.io",
       "update_url": "https://raw.githubusercontent.com/blkdark/zotero-tag-boolean-search/main/update.json",
       "strict_min_version": "9.0",
-      "strict_max_version": "10.*"
+      "strict_max_version": "11.*"
     }
   }
 }
